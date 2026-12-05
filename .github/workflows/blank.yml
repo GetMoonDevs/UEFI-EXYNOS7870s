@@ -1,7 +1,8 @@
-name: Build Mu-Silicium UEFI for Exynos 7870 phones (pick your device)
+name: Build Mu-Silicium UEFI for Exynos 7870 phones (pick one, or build ALL)
 
 # Put this ONE file in your repo at .github/workflows/build-exynos7870-uefi.yml
-# Actions tab -> "Build Mu-Silicium UEFI for Exynos 7870 phones" -> Run workflow -> pick the phone.
+# Actions tab -> "Build Mu-Silicium UEFI for Exynos 7870 phones" -> Run workflow -> pick the phone
+# (or pick ALL to build every phone in the list, one job each).
 
 on:
   workflow_dispatch:
@@ -11,6 +12,7 @@ on:
         type: choice
         default: "J701 - Galaxy J7 Neo [j7velte]"
         options:
+          - "ALL - build every phone in this list"
           - "J701 - Galaxy J7 Neo [j7velte]"
           - "J710 - Galaxy J7 2016 [j7xelte]"
           - "G610 - Galaxy J7 Prime / On7 2016 [on7xelte]"
@@ -27,10 +29,10 @@ on:
         description: "Custom only: marketing name"
         default: ""
       width:
-        description: "Screen width override (empty = default for the phone)"
+        description: "Screen width override (empty = default for each phone)"
         default: ""
       height:
-        description: "Screen height override (empty = default for the phone)"
+        description: "Screen height override (empty = default for each phone)"
         default: ""
       build_mode:
         description: "Build mode"
@@ -39,11 +41,13 @@ on:
         options: [RELEASE, DEBUG]
 
 jobs:
-  build:
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
     steps:
-      - name: Work out which phone to build
+      - name: Work out which phones to build
+        id: p
         env:
           DEVICE: ${{ inputs.device }}
           C_CODE: ${{ inputs.custom_codename }}
@@ -52,7 +56,7 @@ jobs:
           IN_H: ${{ inputs.height }}
         run: |
           python3 -I - <<'PY'
-          import os, re, sys
+          import os, re, sys, json
 
           # codename: (marketing name, width, height). Defaults come from public spec sheets.
           TABLE = {
@@ -67,33 +71,54 @@ jobs:
           }
 
           dev = os.environ["DEVICE"].strip()
-          m = re.search(r"\[([a-z0-9_]+)\]", dev)
-          if m:
-              code = m.group(1)
-              if code not in TABLE:
-                  sys.exit(f"::error::{code} is not in the table")
-              name, w, h = TABLE[code]
+          ov_w = os.environ["IN_W"].strip()
+          ov_h = os.environ["IN_H"].strip()
+          items = []
+
+          def add(code, name, w, h):
+              if ov_w: w = int(ov_w)
+              if ov_h: h = int(ov_h)
+              if not (200 <= w <= 4000 and 200 <= h <= 4000):
+                  sys.exit("::error::width/height look wrong")
+              items.append({"codename": code, "name": name, "w": w, "h": h})
+
+          if dev.startswith("ALL"):
+              for code, (name, w, h) in TABLE.items():
+                  add(code, name, w, h)
           else:
-              code = os.environ["C_CODE"].strip().lower()
-              name = os.environ["C_NAME"].strip() or code
-              if not re.fullmatch(r"[a-z0-9_]+", code or ""):
-                  sys.exit("::error::Custom needs a codename with letters/digits only (e.g. j7velte)")
-              w, h = 720, 1280
-              print("::warning::Custom device: using 720x1280 unless you fill the width/height boxes")
+              m = re.search(r"\[([a-z0-9_]+)\]", dev)
+              if m:
+                  code = m.group(1)
+                  if code not in TABLE:
+                      sys.exit(f"::error::{code} is not in the table")
+                  name, w, h = TABLE[code]
+                  add(code, name, w, h)
+              else:
+                  code = os.environ["C_CODE"].strip().lower()
+                  if not re.fullmatch(r"[a-z0-9_]+", code or ""):
+                      sys.exit("::error::Custom needs a codename with letters/digits only (e.g. j7velte)")
+                  print("::warning::Custom device: using 720x1280 unless you fill the width/height boxes")
+                  add(code, os.environ["C_NAME"].strip() or code, 720, 1280)
 
-          if os.environ["IN_W"].strip():
-              w = int(os.environ["IN_W"])
-          if os.environ["IN_H"].strip():
-              h = int(os.environ["IN_H"])
-          if not (200 <= w <= 4000 and 200 <= h <= 4000):
-              sys.exit("::error::width/height look wrong")
-
-          for k, v in (("CODENAME", code), ("MODEL_NAME", name), ("FB_W", w), ("FB_H", h)):
-              print(f"{k}={v}")
-              with open(os.environ["GITHUB_ENV"], "a") as f:
-                  f.write(f"{k}={v}\n")
+          matrix = json.dumps({"include": items}, separators=(",", ":"))
+          print("Building:", ", ".join(i["codename"] for i in items))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={matrix}\n")
           PY
 
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false          # one phone failing must not cancel the others
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      CODENAME: ${{ matrix.codename }}
+      MODEL_NAME: ${{ matrix.name }}
+      FB_W: ${{ matrix.w }}
+      FB_H: ${{ matrix.h }}
+    steps:
       - name: Clone Mu-Silicium (with submodules)
         run: |
           git clone https://github.com/Project-Silicium/Mu-Silicium.git --recursive
