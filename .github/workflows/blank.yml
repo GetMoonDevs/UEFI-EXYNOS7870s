@@ -99,6 +99,9 @@ jobs:
           git clone https://github.com/Project-Silicium/Mu-Silicium.git --recursive
           echo "Mu-Silicium commit: $(git -C Mu-Silicium rev-parse HEAD)"
 
+      - name: Refresh package lists
+        run: sudo apt-get update
+
       - name: Install build environment
         working-directory: Mu-Silicium
         run: |
